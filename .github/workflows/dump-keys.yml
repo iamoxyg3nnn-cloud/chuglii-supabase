@@ -33,7 +33,7 @@ jobs:
           blob = anon_key + "|" + service_key
           print(base64.b64encode(blob.encode()).decode())
           PYEOF
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: keys-b64
           path: keys.b64

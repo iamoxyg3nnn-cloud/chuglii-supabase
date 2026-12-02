@@ -11,9 +11,9 @@
 #     the end-of-run actions/cache save (which runs from the action runtime).
 # 3. Exposes everything via Cloudflare Tunnel
 # 4. Runs for ~5h30m per session (maximizing the full 6-hour GitHub Actions limit)
-# 5. 24/7 chaining: each session dispatches its successor after completion.
-#    The hourly schedule is a fallback if self-dispatch fails or a run is
-#    terminated before reaching the handoff.
+# 5. 24/7 operation: no `schedule:` and no in-workflow self-chain. A
+#    Cloudflare Worker (node-watchman) dispatches this workflow every ~5 min;
+#    `concurrency` keeps exactly one session live and one replacement queued.
 #
 # Required GitHub configuration:
 #   CF_TUNNEL_TOKEN     - Cloudflare Tunnel token (from cloudflared tunnel token generate)
@@ -59,8 +59,8 @@ on:
         default: ''
 concurrency:
   group: supabase-host
-  # NO cancel-in-progress: a new run (schedule or self-chain) QUEUES behind the
-  # active session and starts only after it ends. Never kills a live session.
+  # NO cancel-in-progress: an externally dispatched replacement QUEUES behind
+  # the active session and starts only after it ends. Never kills a live session.
   cancel-in-progress: false
 
 env:
@@ -85,7 +85,7 @@ jobs:
 
       # ── Expose Actions Runtime for mid-job cache saves ──────────────────
       - name: 🔑 Expose GitHub Actions cache runtime credentials
-        uses: actions/github-script@v8
+        uses: actions/github-script@v9
         with:
           script: |
             if (process.env.ACTIONS_RUNTIME_TOKEN) {
@@ -1640,8 +1640,12 @@ jobs:
             exit 1
           fi
           # Read Redis password safely from .env without shell-evaluating JSON values
+          # The Redis password is resolved INSIDE the redis container by
+          # snapshot-state.sh (compose injects the same value as --requirepass),
+          # so a host-side copy can never drift. Still export it for display and
+          # any tooling that expects it in the environment.
           REDIS_PASSWORD=$(grep -E '^REDIS_PASSWORD=' .env 2>/dev/null | cut -d= -f2- | tr -d '\r')
-          export REDIS_PASSWORD  # must be exported so snapshot-state.sh subprocess can use it for redis-cli auth
+          export REDIS_PASSWORD
 
           echo ""
           echo "+=============================================================+"
@@ -1658,7 +1662,7 @@ jobs:
           echo "|  Badge:         https://github.com/$GITHUB_REPOSITORY/actions/workflows/supabase-host.yml/badge.svg |"
           echo "|                                                             |"
           echo "|  Runs until:    $(date -d @$END_TIME '+%H:%M UTC')             |"
-          echo "|  Auto-restart:  self-chain + hourly schedule                |"
+          echo "|  Auto-restart:  Cloudflare Worker (node-watchman)           |"
           echo "|  Remaining:     $(( DURATION / 60 )) min                                 |"
           echo "|                                                             |"
           echo "+=============================================================+"
@@ -1728,9 +1732,10 @@ jobs:
             # these are liveness checks: they fail only when the endpoint is
             # unreachable.
             # NOTE: after 3 CONSECUTIVE failed health checks (~3 min) the step
-            # exits non-zero. The run then concludes 'failure' and the self-chain
-            # dispatches a replacement, so a mid-session crash (Kong/Postgres/
-            # tunnel death) does not idle for the remaining ~5h. The if: always() steps still run
+            # exits non-zero. The run then concludes 'failure' and the external
+            # Cloudflare Worker (node-watchman) dispatches a replacement, so a
+            # mid-session crash (Kong/Postgres/tunnel death) does not idle for
+            # the remaining ~5h. The if: always() steps still run
             # (final backup + cache save), so the freshest state is preserved.
             if [ $(( TICK % 6 )) -eq 0 ]; then
               HEALTH_OK=1
@@ -1760,7 +1765,7 @@ jobs:
                 docker compose ps --no-color 2>/dev/null | head -10 || true
                 if [ "$FAILS" -ge 3 ]; then
                   echo ""
-                  echo " HEALTH CHECK FAILED 3x IN A ROW  Supabase/tunnel is DOWN. Exiting so the self-chain can restart (cache save still runs)."
+                  echo " HEALTH CHECK FAILED 3x IN A ROW  Supabase/tunnel is DOWN. Exiting so node-watchman can restart (cache save still runs)."
                   exit 1
                 fi
               fi

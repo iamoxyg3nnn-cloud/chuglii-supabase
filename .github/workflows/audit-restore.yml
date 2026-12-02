@@ -54,7 +54,7 @@ jobs:
 
     steps:
       - name: Checkout repo
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
 
       - name: Run the restore audit against a real PostgreSQL
         env:
@@ -70,7 +70,7 @@ jobs:
 
       - name: Upload the logs when a check fails
         if: failure()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: restore-audit-logs
           path: ${{ runner.temp }}/audit-restore.*/**
